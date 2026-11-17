@@ -1,0 +1,308 @@
+# Backend — Smart Complaint Classification & Automation System
+
+FastAPI backend for the FYP, implementing the customer → AI → provider → booking → OTP → rating flow.
+
+**Modules completed:** 1 (Auth), 2 (Complaints + AI), 3 (Providers + Matching), 4 (Bookings),
+5 (Booking lifecycle), 6 (OTP + email/SMS delivery), 7 (Two-way ratings), 8 (Notifications),
+9 (Admin), plus fixed Attock zone validation and internal ML diagnostics.
+**Tests:** 70 passing. **Deployment:** Alembic migrations, Docker Compose + PostgreSQL,
+Postman collection and OpenAPI export included.
+
+## Architecture
+
+```
+app/
+├── main.py                 # FastAPI app, CORS, startup (migrations/create tables + load ML)
+├── core/
+│   ├── config.py           # Settings from .env (pydantic-settings)
+│   ├── database.py         # SQLAlchemy engine/session, Base, get_db
+│   ├── security.py         # bcrypt hashing, JWT (access/refresh), token hashing
+│   ├── deps.py             # get_current_user, require_roles / customer / provider / admin
+│   ├── state_machine.py    # Complaint status transitions (spec §14) — single source of truth
+│   └── constants.py        # department mapping + fixed Attock zones
+├── models/                 # users, customers, complaints, ai_analysis, providers,
+│                           # service_requests, provider_assignments, bookings,
+│                           # otp_verifications, ratings, notifications
+├── schemas/                # Pydantic request/response models
+├── services/
+│   ├── ml_service.py       # Loads ../Model Training/model_bundle.pkl
+│   ├── auth_service.py
+│   ├── complaint_service.py
+│   ├── matching_service.py # Haversine + weighted provider ranking
+│   ├── booking_service.py  # Booking lifecycle + state transitions
+│   ├── otp_service.py      # Generate / display / verify / regenerate / lock / dispatch
+│   ├── email_service.py    # SMTP for reset links + OTP (logs in dev)
+│   ├── sms_service.py      # Twilio / generic gateway / log fallback
+│   ├── rating_service.py   # Two-way ratings + provider average
+│   ├── maintenance_service.py  # automatic stale-rating closure
+│   ├── notification_service.py
+│   ├── provider_service.py
+│   ├── admin_service.py    # dashboard, management, service analytics
+│   └── metrics_service.py  # reads saved ML evaluation artefacts
+├── scripts/
+│   ├── seed_providers.py          # Backend/data/plumbers.csv → providers
+│   ├── seed_provider_accounts.py  # creates a login per seeded provider
+│   ├── seed_admin.py              # initial admin account
+│   ├── close_stale_ratings.py     # cron/Task Scheduler maintenance entrypoint
+│   ├── dump_schema.py             # database/schema.sql for the report
+│   ├── export_openapi.py          # docs/openapi.json
+│   └── generate_postman.py        # docs/postman_collection.json
+├── api/v1/                 # auth, meta, complaints, providers, bookings, otp, ratings,
+│                           # notifications, admin, internal, router
+alembic/                    # env.py + versions/ (initial + OTP delivery migrations)
+alembic.ini                 # URL is injected from app.core.config
+docker-entrypoint.sh        # migrate → optional demo seed → uvicorn
+docs/                       # openapi.json + postman_collection.json
+tests/                      # pytest suite (70 tests)
+```
+
+**Layering:** `routers → services → models`. Routers stay thin; business rules live in services.
+
+## Setup
+
+```powershell
+cd Backend
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt          # includes pytest + httpx
+Copy-Item .env.example .env                  # then set SECRET_KEY
+```
+
+Generate a secret key:
+
+```powershell
+python -c "import secrets; print(secrets.token_hex(32))"
+```
+
+## Seed data (first run)
+
+```powershell
+python -m app.scripts.seed_providers          # 20 plumbers from data/plumbers.csv
+python -m app.scripts.seed_provider_accounts  # login per provider
+python -m app.scripts.seed_admin              # admin@fyp.com / Admin1234 (dev only)
+```
+
+Provider demo logins: `plb-1001@fyp.com` … `plb-1020@fyp.com`, password `Provider123`.
+Admin demo login: `admin@fyp.com` / `Admin1234`.
+**Development only — change these before any deployment.**
+
+Generate the SQL schema for the report (models stay the source of truth):
+
+```powershell
+python -m app.scripts.dump_schema             # → Backend/database/schema.sql
+```
+
+## Migrations (Alembic)
+
+The initial migration creates every table. `alembic/env.py` reads `DATABASE_URL`
+from the app settings, so the same migration runs on SQLite and PostgreSQL.
+
+```powershell
+python -m alembic upgrade head                 # apply migrations
+python -m alembic current                      # show revision
+python -m alembic check                        # models vs DB drift check
+python -m alembic revision --autogenerate -m "change"   # after model edits
+```
+
+Development still auto-creates missing tables at startup (`AUTO_CREATE_TABLES=true`).
+Docker sets it to `false` and relies on migrations (`docker-entrypoint.sh`).
+
+## Run
+
+```powershell
+uvicorn app.main:app --reload
+```
+
+- Swagger UI: http://127.0.0.1:8000/docs
+- Health: http://127.0.0.1:8000/health
+
+## Test
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Tests run against an isolated temporary SQLite database; AI-flow tests use a deterministic fake
+classifier so they never depend on model accuracy.
+
+## API (v1)
+
+### Module 1 — Authentication
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/v1/auth/register` | Name + email **or phone**. Role: `customer` or `provider` (admin cannot self-register). |
+| POST | `/api/v1/auth/login` | `identifier` = email or phone. Returns access + refresh tokens. |
+| POST | `/api/v1/auth/refresh` | Refresh tokens; an access token is rejected here. |
+| POST | `/api/v1/auth/logout` | Stateless client-side token discard. |
+| POST | `/api/v1/auth/forgot-password` | 1-hour, single-use reset token (logged if SMTP unset). Same response always. |
+| POST | `/api/v1/auth/reset-password` | Consumes the token; rejects reused/expired tokens. |
+| GET | `/api/v1/auth/me` | Current user + profile. |
+| PATCH | `/api/v1/auth/me` | Update name/phone/address (customer) or service_area (provider). |
+
+### Module 2 — Complaints (customer-only)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/v1/complaints/analyze` | Urdu text → category, sub-issue, priority, department. Not persisted. |
+| POST | `/api/v1/complaints` | Persist confirmed complaint → `LOCATION_REQUIRED`; assigns `reference_no`. Enforces **one active complaint per customer** (409). |
+| GET | `/api/v1/complaints` \| `/complaints/mine` | Customer's complaints (history). |
+| GET | `/api/v1/complaints/active` | Active complaint or `{has_active:false}`. |
+| GET | `/api/v1/complaints/{id}` | Own complaint only (else 404), incl. AI analysis + status history. |
+| PATCH | `/api/v1/complaints/{id}/location` | Sets location → `FINDING_PROVIDER`. `area` must be a fixed Attock zone (case-insensitive; `Attock` normalizes to `Attock City`). |
+| GET | `/api/v1/meta/zones` | Public list of accepted Attock zones (for the location picker). |
+
+### Module 3 — Providers & Matching
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/providers/ranked?complaint_id=` | Ranked providers for a complaint in `FINDING_PROVIDER` / `PROVIDER_SELECTION`. Creates `service_request` + `provider_assignments`, moves complaint to `PROVIDER_SELECTION`. |
+| GET | `/api/v1/providers/{id}` | Provider profile (customer-only). |
+| GET | `/api/v1/providers/me` | Provider's own profile. |
+| PATCH | `/api/v1/providers/me/availability` | `available` / `busy` / `offline`. |
+
+Ranking weights (spec §9): distance 25%, rating 25%, experience 15%, completed jobs 15%,
+hourly rate 10%, skills 10%. Available + verified + matching service type are hard gates.
+
+### Module 4–5 — Bookings & Lifecycle
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/v1/bookings` | Body `{complaint_id, provider_id}` → `BOOKING_PENDING`; provider marked busy. |
+| POST | `/api/v1/providers/book?complaint_id=` | Older alias for the same action. |
+| POST | `/api/v1/bookings/{id}/accept` | Provider only → `BOOKING_ACCEPTED`; **generates OTP**. |
+| POST | `/api/v1/bookings/{id}/reject` | Provider only → complaint re-queued (`FINDING_PROVIDER` / `WAITING_FOR_PROVIDER`). |
+| POST | `/api/v1/bookings/{id}/on-the-way` | Provider → `PROVIDER_ON_THE_WAY`. |
+| POST | `/api/v1/bookings/{id}/start-work` | Provider → `WORK_IN_PROGRESS`. |
+| POST | `/api/v1/bookings/{id}/work-done` | Provider → `WAITING_FOR_OTP`. |
+| POST | `/api/v1/bookings/{id}/cancel` | Customer only, before work starts → re-queue. |
+| GET | `/api/v1/bookings/active` | Current booking for the caller (customer or provider). |
+| GET | `/api/v1/bookings/history` | Caller's booking history. |
+| GET | `/api/v1/bookings/{id}` | Own booking only (else 404). |
+
+### Module 6 — OTP
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/otp/{booking_id}` | Customer only — returns the 6-digit code + expiry (in-app demo fallback). |
+| GET | `/api/v1/otp/{booking_id}/options` | **Step 1:** both channels (email + SMS) with masked destinations and `available` flags. |
+| POST | `/api/v1/otp/{booking_id}/send` | **Step 2:** body `{"channel":"email"}` or `{"channel":"sms"}` — sends the current code via the customer's chosen channel. Max 5 dispatches per code (429). Delivery failure → 502. |
+| POST | `/api/v1/otp/{booking_id}/verify` | Provider only — body `{"code":"123456"}`. Wrong code → 400 with attempts remaining; 5 failures → 423 locked. Correct → `COMPLETION_VERIFIED`. |
+| POST | `/api/v1/otp/{booking_id}/regenerate` | Customer only, when expired/locked/send-capped → new code, attempts and send counter reset. |
+
+Email uses `SMTP_*`. SMS uses `SMS_PROVIDER` = `log` (default, writes to the API log), `twilio`,
+or `gateway` (JSON webhook). `send` records `delivery_channel`, `sent_at`, and `send_count`;
+the plain OTP is still never stored.
+
+### Module 7 — Ratings (after OTP verification)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/v1/ratings` | Body `{booking_id, rating 1–5, comment?}`. One rating per side per booking (409 on duplicate). Customer → provider and provider → customer. |
+| GET | `/api/v1/ratings/provider/{id}` | Rating summary + reviews for a provider card. |
+
+### Module 8 — Notifications
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/notifications` | Unread first, then newest. |
+| POST | `/api/v1/notifications/{id}/read` | Mark one as read. |
+| POST | `/api/v1/notifications/read-all` | Mark all as read. |
+
+### Module 9 — Admin (admin-only)
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/v1/admin/dashboard` | Counts: customers, providers, open complaints, active bookings, waiting requests; breakdowns by complaint status, provider availability/verification/service type. |
+| GET | `/api/v1/admin/complaints` | All complaints; filter by `status` / `category`, paginated. |
+| GET | `/api/v1/admin/providers` | All providers; filter by `verification` / `availability`, paginated. |
+| PATCH | `/api/v1/admin/providers/{id}` | Verify/reject a provider (`rejected` also removes them from matching). |
+| GET | `/api/v1/admin/users` | All users; filter by `role` / `status`, paginated. |
+| PATCH | `/api/v1/admin/users/{id}/status` | Activate / deactivate / suspend. Self-deactivation and last-admin deactivation are blocked. |
+| GET | `/api/v1/admin/analytics/ml` | **Real saved metrics** from `sub_issue_model_comparison.csv` + `training_report.md` (never hardcoded). |
+| GET | `/api/v1/admin/analytics/service` | Complaints/day (14 days), priority + category breakdowns, completed bookings, avg completion time, ratings average + 1–5 distribution. |
+| GET | `/api/v1/admin/reports` | CSV export of complaints. |
+
+### Internal diagnostics (admin-only)
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/api/v1/internal/predict-test` | Urdu text → raw category/sub-issue/priority/department **+ confidence** for model debugging. Public `/analyze` still hides confidence. |
+
+## Rules enforced (from spec)
+
+- **Urdu script only** — Latin/mixed text rejected (422) (§4, §20).
+- **One active complaint per customer** — 409 with `آپ کی پہلے سے ایک فعال شکایت موجود ہے۔`; other customers proceed in parallel (§11, §12).
+- **No user-facing confidence** — raw probability stored in `ai_analysis` only (§20).
+- **Department derived** from category — no ML (§5).
+- **State machine** — every status change validated centrally and appended to `complaint_status_history` (§14, §22).
+- **OTP is generated once at acceptance**, 6 digits, 15-minute window (extended if work finishes late), max 5 attempts, `COMPLETION_VERIFIED` on success (§7).
+- **OTP is never stored in plain text** — only a SHA-256 hash; the code is HMAC-derived from the booking id + nonce + app secret so the customer can re-display it safely.
+- **OTP delivery is customer-selected** — options first, then send via email or SMS; one code per booking, max 5 dispatches.
+- **Ratings only after OTP verification**; one per side; provider average + completed jobs update automatically (§4.6).
+- **Provider freed automatically** after OTP verification, so they re-enter ranking (§9).
+- **Rating windows auto-close** after `RATING_WINDOW_HOURS` (default 72) — even if nobody rated — so the active-complaint lock is always released.
+- **Location `area` is validated** against the fixed Attock zone list; coordinates remain the primary distance signal.
+- **Passwords** bcrypt-hashed; reset tokens stored as SHA-256, single-use, expiring.
+
+## ML integration
+
+`services/ml_service.py` loads `../Model Training/model_bundle.pkl` (train-once, load-at-startup)
+and calls the same `preprocess()` module used in training. The two-stage design is preserved:
+sub-issue prediction feeds the priority classifier. Requires `scikit-learn==1.8.0` to match the
+training environment.
+
+## Database
+
+Development uses SQLite (`Backend/fyp.db`, set by `DATABASE_URL`). In production the schema is
+owned by Alembic; the models remain the single source of truth. PostgreSQL is a `DATABASE_URL`
+change (`postgresql+psycopg2://…`) plus `psycopg2-binary`, already in `requirements.txt`.
+
+## Deployment (Docker + PostgreSQL)
+
+Docker files live in the project root (`FYP/Dockerfile`, `FYP/docker-compose.yml`) because the
+image needs both `Backend/` and `Model Training/`.
+
+```powershell
+cd FYP
+Copy-Item .env.docker.example .env      # then set SECRET_KEY
+docker compose up --build
+```
+
+- API: http://localhost:8000 · Swagger: `/docs` · Health: `/health`
+- The API container runs `alembic upgrade head` before starting.
+- `SEED_DEMO_DATA=true` (default) seeds 20 providers, their logins and the admin account.
+- PostgreSQL data persists in the `pgdata` volume. Stop with `docker compose down`;
+  add `-v` to also delete the database.
+- Demo credentials are development-only — change `ADMIN_PASSWORD` and
+  `POSTGRES_PASSWORD` before any shared deployment.
+- `.env` is passed to the API container, so `SMTP_*`, `SMS_*`/`TWILIO_*`,
+  `OTP_*` and `RATING_*` settings work without editing Compose.
+- `RATING_SWEEP_MINUTES=15` (example config) enables the in-process stale-rating sweeper.
+  Idempotent, so multiple workers are safe. Cron alternative:
+
+```powershell
+python -m app.scripts.close_stale_ratings
+```
+
+## OTP delivery configuration
+
+| Setting | Values | Behaviour |
+|---|---|---|
+| `SMTP_HOST` | empty / host | Empty logs the email (development). Set host/port/user/password for real mail. |
+| `SMS_PROVIDER` | `log` / `twilio` / `gateway` | `log` writes the SMS to the API log; `twilio` uses `TWILIO_*`; `gateway` posts JSON `{to,message,sender}` to `SMS_GATEWAY_URL` (optional bearer token). |
+| `OTP_MAX_SENDS` | int (default 5) | Per-code dispatch cap; regenerate resets it. |
+| `RATING_WINDOW_HOURS` | int (default 72) | Time both parties have to rate before automatic closure. |
+| `RATING_SWEEP_MINUTES` | int (default 0) | 0 disables the in-process sweeper; the script still works. |
+
+## API artefacts
+
+```powershell
+python -m app.scripts.export_openapi      # → docs/openapi.json
+python -m app.scripts.generate_postman    # → docs/postman_collection.json
+```
+
+`docs/postman_collection.json` is a curated 57-request collection that runs the happy path in
+order (register → complaint → rank → book → lifecycle → OTP channels/delivery → ratings → admin).
+Import it into Postman, start the API, and use the Collection Runner. `docs/openapi.json`
+(50 paths) can also be imported directly into Postman/Insomnia.
+
+## Optional / deferred
+
+The planned v1 API and deployment foundation are complete. The remaining work is operational,
+not missing features:
+
+- Fill SMTP/Twilio/gateway credentials to replace the development log fallback with live delivery.
+- Choose `RATING_SWEEP_MINUTES` (or run the script from cron/Task Scheduler) for automatic closure.
+- Frontend clients for the zone picker, OTP channel selector, and internal diagnostics.

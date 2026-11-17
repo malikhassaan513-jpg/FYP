@@ -1,0 +1,21 @@
+﻿plumber_id,name,phone,service_zones,years_experience,avg_rating,jobs_completed,current_status
+PLB-1001,Farhan Iqbal,0330-2215279,"Attock Kalan, Chowk Attock, Malik Mohalla Attock, Railway Colony Attock",7,4.9,235,available
+PLB-1002,Shahid Malik,0331-5037655,"Near Attock Fort, Pathan Mohalla Attock",1,3.7,43,busy
+PLB-1003,Rashid Hussain,0340-7655194,"Attock Kalan, Iqbal Town Attock",7,3.6,245,offline
+PLB-1004,Javed Malik,0318-2976225,"Fatima Jinnah Colony Attock, Kachehri Road Attock, Pathan Mohalla Attock, Thana Road Attock",1,3.7,3,busy
+PLB-1005,Zafar Butt,0308-2053424,"Attock Kalan, Govt Hospital Road Attock, New Mohalla Attock, Railway Road Attock",10,4.8,362,available
+PLB-1006,Farhan Sheikh,0347-7066345,"Attock Khurd, Fatima Jinnah Colony Attock, Iqbal Town Attock",8,3.7,276,available
+PLB-1007,Kamran Butt,0334-2228106,"Near Attock Fort, Old Bazar Attock",2,4.0,64,busy
+PLB-1008,Naveed Sheikh,0330-2302255,"Main Bazar Attock, Malik Mohalla Attock, Railway Colony Attock, Railway Road Attock",6,3.8,180,busy
+PLB-1009,Irfan Khan,0304-8954050,"Attock Kalan, Attock Khurd, Kachehri Road Attock, Thana Road Attock",10,4.5,352,busy
+PLB-1010,Irfan Ahmed,0335-1378543,"Fatima Jinnah Colony Attock, Malik Mohalla Attock, Railway Road Attock",1,3.8,4,available
+PLB-1011,Zafar Ahmed,0313-7675615,"Attock Khurd, Fatima Jinnah Colony Attock, New Mohalla Attock",6,4.9,213,available
+PLB-1012,Waseem Iqbal,0338-5671130,"Malik Mohalla Attock, Muslim Town Attock, Near Attock Fort, Thana Road Attock",2,3.5,110,available
+PLB-1013,Tariq Iqbal,0313-1202384,"Fatima Jinnah Colony Attock, Jamia Masjid Road Attock, Railway Colony Attock",3,3.8,75,available
+PLB-1014,Mudassar Abbasi,0329-6345416,"Old Bazar Attock, Railway Road Attock",10,4.0,304,busy
+PLB-1015,Bilal Sheikh,0346-7678500,"Chowk Attock, Muslim Town Attock, New Mohalla Attock",10,4.8,341,available
+PLB-1016,Zafar Khan,0317-3722995,"Main Bazar Attock, Railway Road Attock",1,3.3,56,available
+PLB-1017,Nasir Iqbal,0341-7100362,"Attock City, Attock Khurd, Govt Hospital Road Attock, Railway Road Attock",5,3.0,185,available
+PLB-1018,Waseem Butt,0345-8954941,"Chowk Attock, New Mohalla Attock",6,2.8,196,available
+PLB-1019,Javed Khan,0311-6748475,"Fatima Jinnah Colony Attock, Jamia Masjid Road Attock, New Mohalla Attock, Old Bazar Attock",1,3.0,64,available
+PLB-1020,Ahsan Butt,0318-1453697,"Attock Khurd, Jamia Masjid Road Attock, Kachehri Road Attock, Shah Pur Attock",7,5.0,238,available

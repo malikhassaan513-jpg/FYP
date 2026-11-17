@@ -1,0 +1,56 @@
+# Local production-like stack: PostgreSQL + the FastAPI backend.
+#
+#   1. Copy .env.docker.example to .env and set SECRET_KEY.
+#   2. docker compose up --build
+#   3. API:      http://localhost:8000
+#      Swagger:  http://localhost:8000/docs
+#      Health:   http://localhost:8000/health
+#
+# The API container runs `alembic upgrade head` before starting. Demo data
+# (20 providers + logins, 1 admin) is seeded when SEED_DEMO_DATA=true.
+name: fyp-complaint-system
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-fyp}
+      POSTGRES_USER: ${POSTGRES_USER:-fyp}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fyp_dev_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    # Pulls optional SMTP/SMS/rating-window settings from the same .env file.
+    # Explicit `environment` values below take precedence.
+    env_file:
+      - .env
+    environment:
+      # Use a URL-safe POSTGRES_PASSWORD (letters, digits, -, _) or percent-encode it.
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-fyp}:${POSTGRES_PASSWORD:-fyp_dev_password}@db:5432/${POSTGRES_DB:-fyp}
+      SECRET_KEY: "${SECRET_KEY:?Copy .env.docker.example to .env and set SECRET_KEY}"
+      DEBUG: "false"
+      # Schema is owned by Alembic in this stack.
+      AUTO_CREATE_TABLES: "false"
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://localhost:5173}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@fyp.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin1234}
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

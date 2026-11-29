@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     debug: bool = False
 
     # Auth
-    secret_key: str
+    secret_key: str = "dev-only-change-me-in-production"
     algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
@@ -70,7 +70,12 @@ class Settings(BaseSettings):
     model_version: str = "logreg-tfidf-v1"
 
     # CORS (comma-separated origins in .env)
-    cors_origins: str = "http://localhost:3000,http://localhost:5173"
+    cors_origins: str = (
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "http://localhost:4173,http://127.0.0.1:4173,"
+        "http://localhost:8080,http://127.0.0.1:8080"
+    )
 
     @property
     def cors_origin_list(self) -> list[str]:

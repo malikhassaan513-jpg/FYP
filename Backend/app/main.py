@@ -25,6 +25,8 @@ logger = logging.getLogger("fyp")
 async def lifespan(_app: FastAPI):
     # Dev/test: create missing tables. Docker/production runs Alembic migrations
     # before startup and sets AUTO_CREATE_TABLES=false.
+    if settings.secret_key == "dev-only-change-me-in-production":
+        logger.warning("SECRET_KEY is using the insecure development default; set SECRET_KEY in .env")
     if settings.auto_create_tables:
         Base.metadata.create_all(bind=engine)
     try:

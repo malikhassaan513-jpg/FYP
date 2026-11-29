@@ -57,10 +57,28 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    """Accepts an email or a phone number as the identifier."""
+    """Accepts an email or a phone number as the identifier.
 
-    identifier: str = Field(min_length=3, max_length=255)
+    Also accepts common frontend field names: email, phone, username.
+    """
+
+    identifier: str | None = Field(default=None, min_length=3, max_length=255)
+    email: str | None = None
+    phone: str | None = None
+    username: str | None = None
     password: str
+
+    @model_validator(mode="after")
+    def _resolve_identifier(self) -> "LoginRequest":
+        if self.identifier and self.identifier.strip():
+            self.identifier = self.identifier.strip()
+            return self
+        for candidate in (self.email, self.phone, self.username):
+            if candidate and str(candidate).strip():
+                self.identifier = str(candidate).strip()
+                return self
+        raise ValueError("Provide identifier, email, phone, or username")
+
 
 
 class RefreshRequest(BaseModel):
@@ -95,6 +113,20 @@ class TokenPair(BaseModel):
 class AuthResponse(BaseModel):
     user: UserResponse
     tokens: TokenPair
+    # Convenience top-level aliases for frontend clients that expect flat token fields.
+    access_token: str | None = None
+    refresh_token: str | None = None
+    token_type: str | None = None
+    token: str | None = None
+
+    @model_validator(mode="after")
+    def _fill_token_aliases(self) -> "AuthResponse":
+        if self.tokens:
+            self.access_token = self.access_token or self.tokens.access_token
+            self.refresh_token = self.refresh_token or self.tokens.refresh_token
+            self.token_type = self.token_type or self.tokens.token_type
+            self.token = self.token or self.tokens.access_token
+        return self
 
 
 # --- Profile -----------------------------------------------------------------
@@ -120,7 +152,21 @@ class ProfileResponse(UserResponse):
 # --- Password reset ----------------------------------------------------------
 
 class ForgotPasswordRequest(BaseModel):
-    identifier: str = Field(min_length=3, max_length=255)
+    identifier: str | None = Field(default=None, min_length=3, max_length=255)
+    email: str | None = None
+    phone: str | None = None
+    username: str | None = None
+
+    @model_validator(mode="after")
+    def _resolve_identifier(self) -> "ForgotPasswordRequest":
+        if self.identifier and self.identifier.strip():
+            self.identifier = self.identifier.strip()
+            return self
+        for candidate in (self.email, self.phone, self.username):
+            if candidate and str(candidate).strip():
+                self.identifier = str(candidate).strip()
+                return self
+        raise ValueError("Provide identifier, email, phone, or username")
 
 
 class ResetPasswordRequest(BaseModel):

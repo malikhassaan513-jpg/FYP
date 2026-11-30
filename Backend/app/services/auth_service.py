@@ -37,12 +37,21 @@ _INVALID_CREDENTIALS = HTTPException(
 _RESET_REQUESTED = "If the account exists, a password reset link has been sent."
 
 
-def _token_pair(user: User) -> TokenPair:
-    return TokenPair(
+def _store_refresh_token(db: Session, user: User, refresh_token: str) -> None:
+    from app.models.refresh_token import RefreshToken
+    payload = decode_token(refresh_token, expected_type="refresh")
+    exp = datetime.fromtimestamp(payload["exp"], tz=timezone.utc)
+    db.add(RefreshToken(user_id=user.user_id, token_hash=hash_token(refresh_token), expires_at=exp))
+
+
+def _token_pair(db: Session, user: User) -> TokenPair:
+    pair = TokenPair(
         access_token=create_access_token(user.user_id, user.role.value),
         refresh_token=create_refresh_token(user.user_id, user.role.value),
         expires_in=settings.access_token_expire_minutes * 60,
     )
+    _store_refresh_token(db, user, pair.refresh_token)
+    return pair
 
 
 # --- Registration / login ----------------------------------------------------
@@ -75,7 +84,9 @@ def register(db: Session, payload: RegisterRequest) -> AuthResponse:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email or phone is already registered")
 
     db.refresh(user)
-    return AuthResponse(user=UserResponse.model_validate(user), tokens=_token_pair(user))
+    pair = _token_pair(db, user)
+    db.commit()
+    return AuthResponse(user=UserResponse.model_validate(user), tokens=pair)
 
 
 def login(db: Session, payload: LoginRequest) -> AuthResponse:
@@ -91,7 +102,15 @@ def login(db: Session, payload: LoginRequest) -> AuthResponse:
     if user.status != UserStatus.ACTIVE:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is not active")
 
-    return AuthResponse(user=UserResponse.model_validate(user), tokens=_token_pair(user))
+    pair = _token_pair(db, user)
+    db.commit()
+    return AuthResponse(user=UserResponse.model_validate(user), tokens=pair)
+
+
+def _get_refresh_record(db: Session, refresh_token: str):
+    from app.models.refresh_token import RefreshToken
+    token_hash = hash_token(refresh_token)
+    return db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash)).scalars().first()
 
 
 def refresh(db: Session, refresh_token: str) -> TokenPair:
@@ -104,7 +123,33 @@ def refresh(db: Session, refresh_token: str) -> TokenPair:
     user = db.get(User, user_id)
     if user is None or user.status != UserStatus.ACTIVE:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
-    return _token_pair(user)
+
+    record = _get_refresh_record(db, refresh_token)
+    if record is not None:
+        expires_at = record.expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if record.revoked_at is not None or expires_at <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
+        record.revoked_at = datetime.now(timezone.utc)
+
+    pair = _token_pair(db, user)
+    db.commit()
+    return pair
+
+
+def logout(db: Session, refresh_token: str) -> None:
+    try:
+        decode_token(refresh_token, expected_type="refresh")
+    except Exception:  # noqa: BLE001
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired refresh token")
+    record = _get_refresh_record(db, refresh_token)
+    if record is None:
+        # Still succeed for idempotency/legacy tokens.
+        return
+    if record.revoked_at is None:
+        record.revoked_at = datetime.now(timezone.utc)
+        db.commit()
 
 
 # --- Profile -----------------------------------------------------------------

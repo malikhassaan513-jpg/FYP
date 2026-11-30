@@ -7,7 +7,7 @@ the authenticated provider to own the booking.
 from datetime import datetime, timezone
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.state_machine import can_transition
@@ -169,11 +169,12 @@ def get_providers_for_complaint(db: Session, customer: Customer, complaint_id: i
     providers = db.execute(
         select(Provider).where(
             Provider.service_type == service_type,
+            Provider.availability_status == ProviderAvailability.AVAILABLE,
             Provider.verification_status == ProviderVerification.VERIFIED,
         )
     ).scalars().all()
 
-    ranked = matching_service.rank_providers(providers, complaint.latitude, complaint.longitude)
+    ranked = matching_service.rank_providers(providers, complaint.latitude, complaint.longitude, complaint.location)
 
     request = db.execute(
         select(ServiceRequest).where(ServiceRequest.complaint_id == complaint.complaint_id)
@@ -233,9 +234,38 @@ def get_provider_detail(db: Session, provider_id: int) -> Provider:
 
 # --- Customer booking --------------------------------------------------------
 
+def _priority_rank_value(priority: str | None) -> int:
+    return _PRIORITY_RANK.get(priority, 3)
+
+
+def _ranked_provider_payloads(db, request: ServiceRequest) -> list[dict]:
+    ranked = matching_service.rank_providers(db, request.request_id)
+    out = []
+    for item in ranked:
+        prov = item["provider"]
+        out.append(
+            {
+                "provider_id": prov.provider_id,
+                "name": prov.name,
+                "service_type": prov.service_type,
+                "skills": prov.skills,
+                "experience_years": prov.experience_years,
+                "hourly_rate": prov.hourly_rate,
+                "rating_average": prov.rating_average,
+                "completed_jobs": prov.completed_jobs,
+                "availability_status": prov.availability_status.value,
+                "service_area": prov.service_area,
+                "distance_km": item["distance_km"],
+                "match_score": item["match_score"],
+            }
+        )
+    return out
+
+
 def book_provider(db: Session, customer: Customer, complaint_id: int, provider_id: int) -> Booking:
+    customer_id = customer.customer_id
     complaint = db.get(Complaint, complaint_id)
-    if complaint is None or complaint.customer_id != customer.customer_id:
+    if complaint is None or complaint.customer_id != customer_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Complaint not found")
     if complaint.status != ComplaintStatus.PROVIDER_SELECTION:
         raise HTTPException(
@@ -243,39 +273,118 @@ def book_provider(db: Session, customer: Customer, complaint_id: int, provider_i
             detail="Fetch ranked providers before booking",
         )
 
-    provider = db.get(Provider, provider_id)
-    if provider is None or provider.availability_status != ProviderAvailability.AVAILABLE:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Provider not available")
-
     request = db.execute(
         select(ServiceRequest).where(ServiceRequest.complaint_id == complaint.complaint_id)
     ).scalars().first()
     if request is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No service request found")
+    request_id = request.request_id
 
     existing = db.execute(
         select(Booking).where(
-            Booking.request_id == request.request_id,
+            Booking.request_id == request_id,
             Booking.booking_status.notin_((BookingStatus.CANCELLED, BookingStatus.COMPLETED)),
         )
     ).scalars().first()
     if existing is not None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Booking already exists")
 
+    provider = db.get(Provider, provider_id)
+    if provider is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
+
+    def _unavailable_error() -> None:
+        db.rollback()
+        fresh_request = db.execute(
+            select(ServiceRequest).where(ServiceRequest.complaint_id == complaint_id)
+        ).scalars().first()
+        providers = _ranked_provider_payloads(db, fresh_request) if fresh_request else []
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "PROVIDER_NO_LONGER_AVAILABLE",
+                "message": "Provider no longer available. Please choose another provider from the refreshed list.",
+                "providers": providers,
+            },
+        )
+
+    # Atomic UPDATE ... WHERE status='AVAILABLE' prevents double-booking.
+    # If the provider was claimed by a lower-priority complaint, preempt that pending
+    # booking so the higher-priority complaint wins.
+    for attempt in (0, 1):
+        provider = db.get(Provider, provider_id)
+        if provider is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Provider not found")
+
+        if provider.availability_status == ProviderAvailability.AVAILABLE:
+            claim = db.execute(
+                update(Provider)
+                .where(
+                    Provider.provider_id == provider_id,
+                    Provider.availability_status == ProviderAvailability.AVAILABLE,
+                    Provider.verification_status == ProviderVerification.VERIFIED,
+                )
+                .values(availability_status=ProviderAvailability.BUSY)
+            )
+            if claim.rowcount == 1:
+                provider.availability_status = ProviderAvailability.BUSY
+                break
+            # Someone else won the race; drop stale state before deciding.
+            db.rollback()
+
+        if attempt == 0:
+            pending = db.execute(
+                select(Booking)
+                .where(
+                    Booking.provider_id == provider_id,
+                    Booking.booking_status == BookingStatus.BOOKING_PENDING,
+                )
+                .order_by(Booking.requested_at.asc())
+            ).scalars().first()
+            if pending is not None:
+                current = db.get(Complaint, complaint_id)
+                other = pending.service_request.complaint
+                if _priority_rank_value(current.priority) < _priority_rank_value(other.priority):
+                    pending.booking_status = BookingStatus.CANCELLED
+                    pending.cancelled_at = _now()
+                    pending.provider.availability_status = ProviderAvailability.AVAILABLE
+                    _mark_assignment(db, pending.request_id, provider_id, AssignmentStatus.REJECTED)
+                    _requeue_complaint(
+                        db,
+                        pending,
+                        pending.service_request,
+                        "Preempted by a higher-priority complaint",
+                    )
+                    # Do not globally requeue waiting complaints here: this provider is
+                    # immediately claimed by the higher-priority booking below.
+                    _notify_customer(
+                        db,
+                        pending,
+                        "Booking preempted",
+                        "Your booking was preempted by a higher-priority complaint. We are finding another provider.",
+                        NotificationType.BOOKING,
+                    )
+                    db.flush()
+                    continue
+
+        _unavailable_error()
+
+    request = db.get(ServiceRequest, request_id)
+    complaint = db.get(Complaint, complaint_id)
+    if request is None or complaint is None:
+        _unavailable_error()
+
     booking = Booking(
         request_id=request.request_id,
-        customer_id=customer.customer_id,
+        customer_id=customer_id,
         provider_id=provider.provider_id,
         booking_status=BookingStatus.BOOKING_PENDING,
     )
     db.add(booking)
     db.flush()
 
-    provider.availability_status = ProviderAvailability.BUSY
     request.status = ServiceRequestStatus.ASSIGNED
-
     _mark_assignment(db, request.request_id, provider.provider_id, AssignmentStatus.SELECTED)
-
     _move_complaint(db, booking, ComplaintStatus.BOOKING_PENDING, "Provider selected; booking requested")
     _notify_provider(
         db,
@@ -307,7 +416,11 @@ def cancel_booking(db: Session, customer: Customer, booking_id: int) -> Booking:
     request = booking.service_request
     booking.booking_status = BookingStatus.CANCELLED
     booking.cancelled_at = _now()
+    became_available = booking.provider.availability_status != ProviderAvailability.AVAILABLE
     booking.provider.availability_status = ProviderAvailability.AVAILABLE
+    if became_available:
+        from app.services.matching_service import requeue_waiting_for_service
+        requeue_waiting_for_service(db, booking.provider.service_type)
     _mark_assignment(db, request.request_id, booking.provider_id, AssignmentStatus.REJECTED)
 
     target = _requeue_complaint(db, booking, request, "Customer cancelled the booking")
@@ -365,7 +478,11 @@ def reject_booking(db: Session, user, booking_id: int) -> Booking:
     request = booking.service_request
     booking.booking_status = BookingStatus.CANCELLED
     booking.cancelled_at = _now()
+    became_available = booking.provider.availability_status != ProviderAvailability.AVAILABLE
     booking.provider.availability_status = ProviderAvailability.AVAILABLE
+    if became_available:
+        from app.services.matching_service import requeue_waiting_for_service
+        requeue_waiting_for_service(db, booking.provider.service_type)
     _mark_assignment(db, request.request_id, booking.provider_id, AssignmentStatus.REJECTED)
 
     target = _requeue_complaint(db, booking, request, "Provider rejected the booking")
@@ -487,17 +604,35 @@ def get_active_booking(db: Session, user) -> tuple[Booking | None, str]:
     return booking, "provider"
 
 
+_PRIORITY_RANK = {"High": 0, "Medium": 1, "Low": 2}
+
+
+def _booking_priority_rank(booking: Booking) -> int:
+    try:
+        priority = booking.service_request.complaint.priority
+    except Exception:
+        priority = None
+    return _PRIORITY_RANK.get(priority, 3)
+
+
 def get_booking_history(db: Session, user) -> list[Booking]:
+    stmt = select(Booking).options(
+        joinedload(Booking.service_request).joinedload(ServiceRequest.complaint),
+        joinedload(Booking.customer).joinedload(Customer.user),
+        joinedload(Booking.provider),
+    )
     if user.role.value == "customer":
         customer = user.customer
         if customer is None:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer profile missing")
-        stmt = select(Booking).where(Booking.customer_id == customer.customer_id)
-    else:
-        provider = provider_service.get_provider_for_user(db, user)
-        stmt = select(Booking).where(Booking.provider_id == provider.provider_id)
-    stmt = stmt.order_by(Booking.requested_at.desc())
-    return list(db.execute(stmt).scalars().all())
+        stmt = stmt.where(Booking.customer_id == customer.customer_id).order_by(Booking.requested_at.desc())
+        return list(db.execute(stmt).unique().scalars().all())
+
+    provider = provider_service.get_provider_for_user(db, user)
+    stmt = stmt.where(Booking.provider_id == provider.provider_id)
+    bookings = list(db.execute(stmt).unique().scalars().all())
+    bookings.sort(key=lambda b: (_booking_priority_rank(b), b.requested_at))
+    return bookings
 
 
 def get_booking(db: Session, user, booking_id: int) -> Booking:

@@ -5,7 +5,7 @@ each customer may have only ONE active complaint at a time.
 """
 from datetime import datetime, timezone
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.state_machine import validate_transition
@@ -24,10 +24,76 @@ ACTIVE_COMPLAINT_MESSAGE = "آپ کی پہلے سے ایک فعال شکایت �
 # --- Helpers -----------------------------------------------------------------
 
 def _next_reference_no(db: Session) -> str:
-    """Human-readable reference, e.g. C-2026-00042 (per-year sequence)."""
+    """Human-readable reference, e.g. C-2026-00042 (per-year sequence).
+
+    Uses a database sequence when available (PostgreSQL), with a portable fallback.
+    """
     year = datetime.now(timezone.utc).year
-    count = db.execute(select(func.count()).select_from(Complaint)).scalar_one()
-    return f"C-{year}-{count + 1:05d}"
+    bind = db.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    seq_val = None
+    if dialect == "postgresql":
+        try:
+            seq_val = db.execute(text("SELECT nextval('complaint_reference_seq')")).scalar_one()
+        except Exception:
+            seq_val = None
+    if seq_val is None:
+        # Portable fallback: use a dedicated counter row in complaint_reference_counters.
+        # This avoids count()+1 race/duplication issues.
+        try:
+            if dialect == "sqlite":
+                db.execute(
+                    text(
+                        "INSERT INTO complaint_reference_counters(year, value) VALUES (:year, 1) "
+                        "ON CONFLICT(year) DO UPDATE SET value = value + 1"
+                    ),
+                    {"year": year},
+                )
+                seq_val = db.execute(
+                    text("SELECT value FROM complaint_reference_counters WHERE year = :year"),
+                    {"year": year},
+                ).scalar_one()
+            else:
+                # Generic: try sequence-named table fallback, else max on numeric suffix is unsafe;
+                # use a simple locked counter table.
+                db.execute(
+                    text(
+                        "INSERT INTO complaint_reference_counters(year, value) VALUES (:year, 1) "
+                        "ON CONFLICT(year) DO UPDATE SET value = value + 1"
+                    ),
+                    {"year": year},
+                )
+                seq_val = db.execute(
+                    text("SELECT value FROM complaint_reference_counters WHERE year = :year"),
+                    {"year": year},
+                ).scalar_one()
+        except Exception:
+            # Self-healing fallback for dev/test DBs before migration.
+            try:
+                db.execute(text("CREATE TABLE IF NOT EXISTS complaint_reference_counters (year INTEGER PRIMARY KEY, value INTEGER NOT NULL)"))
+                db.execute(
+                    text(
+                        "INSERT INTO complaint_reference_counters(year, value) VALUES (:year, 1) "
+                        "ON CONFLICT(year) DO UPDATE SET value = value + 1"
+                    ),
+                    {"year": year},
+                )
+                seq_val = db.execute(
+                    text("SELECT value FROM complaint_reference_counters WHERE year = :year"),
+                    {"year": year},
+                ).scalar_one()
+            except Exception:
+                max_ref = db.execute(
+                    select(func.max(Complaint.reference_no)).where(Complaint.reference_no.like(f"C-{year}-%"))
+                ).scalar_one()
+                if max_ref:
+                    try:
+                        seq_val = int(str(max_ref).split("-")[-1]) + 1
+                    except Exception:
+                        seq_val = 1
+                else:
+                    seq_val = 1
+    return f"C-{year}-{int(seq_val):05d}"
 
 
 def _record_status(db: Session, complaint: Complaint, note: str | None = None) -> None:

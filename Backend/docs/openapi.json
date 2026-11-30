@@ -135,7 +135,7 @@
           "Authentication"
         ],
         "summary": "Logout",
-        "description": "Stateless JWT logout.\n\nThe client discards its tokens. When refresh-token revocation is added,\nthis endpoint will record the token in a deny-list.",
+        "description": "Logout by revoking the provided refresh token.",
         "operationId": "logout_api_v1_auth_logout_post",
         "requestBody": {
           "content": {
@@ -149,7 +149,7 @@
                     "type": "null"
                   }
                 ],
-                "title": " Payload"
+                "title": "Payload"
               }
             }
           }
@@ -1812,6 +1812,38 @@
             }
           },
           {
+            "name": "priority",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Priority"
+            }
+          },
+          {
+            "name": "overdue",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Overdue"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -2481,6 +2513,11 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "overdue": {
+            "type": "boolean",
+            "title": "Overdue",
+            "default": false
           }
         },
         "type": "object",
@@ -2804,6 +2841,50 @@
           },
           "tokens": {
             "$ref": "#/components/schemas/TokenPair"
+          },
+          "access_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Access Token"
+          },
+          "refresh_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Refresh Token"
+          },
+          "token_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token Type"
+          },
+          "token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Token"
           }
         },
         "type": "object",
@@ -3705,16 +3786,53 @@
       "ForgotPasswordRequest": {
         "properties": {
           "identifier": {
-            "type": "string",
-            "maxLength": 255,
-            "minLength": 3,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Identifier"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
           }
         },
         "type": "object",
-        "required": [
-          "identifier"
-        ],
         "title": "ForgotPasswordRequest"
       },
       "HTTPValidationError": {
@@ -3768,10 +3886,50 @@
       "LoginRequest": {
         "properties": {
           "identifier": {
-            "type": "string",
-            "maxLength": 255,
-            "minLength": 3,
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 255,
+                "minLength": 3
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Identifier"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
+          "phone": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Phone"
+          },
+          "username": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
           },
           "password": {
             "type": "string",
@@ -3780,11 +3938,10 @@
         },
         "type": "object",
         "required": [
-          "identifier",
           "password"
         ],
         "title": "LoginRequest",
-        "description": "Accepts an email or a phone number as the identifier."
+        "description": "Accepts an email or a phone number as the identifier.\n\nAlso accepts common frontend field names: email, phone, username."
       },
       "LogoutRequest": {
         "properties": {

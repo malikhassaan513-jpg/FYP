@@ -14,11 +14,29 @@ import app.models  # noqa: F401 - registers all ORM models on Base.metadata
 from app.api.v1.router import api_router
 from app.core.config import settings
 from app.core.database import Base, SessionLocal, engine
+from app.services import maintenance_service
 from app.services.ml_service import get_ml_service
 
 logger = logging.getLogger("fyp")
 
 
+def _sweep_rating_windows() -> list[int]:
+    with SessionLocal() as db:
+        return maintenance_service.close_stale_ratings(db)
+
+
+async def _rating_sweep_loop() -> None:
+    interval = settings.rating_sweep_minutes * 60
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            closed = await asyncio.to_thread(_sweep_rating_windows)
+            if closed:
+                logger.info("Auto-closed %d stale rating window(s)", len(closed))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - keep the sweeper alive
+            logger.exception("Rating-window sweep failed")
 
 
 @asynccontextmanager
@@ -35,10 +53,21 @@ async def lifespan(_app: FastAPI):
     except Exception:  # noqa: BLE001 - app still boots; /analyze will retry/raise
         logger.exception("ML model failed to load — AI endpoints will error until fixed")
 
+    sweep_task = None
+    if settings.rating_sweep_minutes > 0:
+        sweep_task = asyncio.create_task(_rating_sweep_loop())
+        logger.info(
+            "Rating-window sweeper enabled (every %s minutes, window %s hours)",
+            settings.rating_sweep_minutes,
+            settings.rating_window_hours,
+        )
     try:
         yield
     finally:
-        pass
+        if sweep_task is not None:
+            sweep_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await sweep_task
 
 
 app = FastAPI(
@@ -47,8 +76,8 @@ app = FastAPI(
     description=(
         "Backend for the AI-Powered Smart Complaint Classification & Automation System.\n\n"
         "Modules: authentication, complaints + AI classification, provider matching, bookings, "
-        "OTP completion (email/SMS delivery), notifications, "
-        "fixed Attock zone validation."
+        "OTP completion (email/SMS delivery), two-way ratings, notifications, admin analytics, "
+        "fixed Attock zone validation, and automatic stale-rating closure."
     ),
     lifespan=lifespan,
 )

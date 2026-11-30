@@ -3,7 +3,7 @@ import enum
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from sqlalchemy import DateTime, Float, ForeignKey, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Float, ForeignKey, Index, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
@@ -36,6 +36,15 @@ class ComplaintStatus(str, enum.Enum):
 
 class Complaint(Base):
     __tablename__ = "complaints"
+    __table_args__ = (
+        Index(
+            "uq_active_complaint_per_customer",
+            "customer_id",
+            unique=True,
+            sqlite_where=text("status != 'COMPLETED'"),
+            postgresql_where=text("status != 'COMPLETED'"),
+        ),
+    )
     __table_args__ = (UniqueConstraint("reference_no", name="uq_complaints_reference_no"),)
 
     complaint_id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)

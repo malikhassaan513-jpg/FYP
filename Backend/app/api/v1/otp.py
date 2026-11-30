@@ -5,6 +5,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.deps import require_customer, require_provider
+from app.core.rate_limit import rate_limit
 from app.models import User
 from app.schemas.otp import (
     OTPDeliveryOption,
@@ -94,7 +95,7 @@ def regenerate_otp(
     return _display(record, code)
 
 
-@router.post("/{booking_id}/verify", response_model=OTPVerifyResponse)
+@router.post("/{booking_id}/verify", response_model=OTPVerifyResponse, dependencies=[Depends(rate_limit("otp-verify", 10, 60))])
 def verify_otp(
     booking_id: int,
     payload: OTPVerifyRequest,

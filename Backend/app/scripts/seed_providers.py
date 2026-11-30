@@ -16,6 +16,20 @@ _FALLBACK_CSV = Path(r"C:\Users\Habib\Downloads\plumbers (2).csv")
 
 # Rough Attock coords spread for distance calculation
 BASE_LAT, BASE_LNG = 33.7686, 72.3609
+ZONE_COORDS = {
+    "attock city": (33.7686, 72.3609),
+    "attock kalan": (33.7660, 72.3590),
+    "hazro": (33.9091, 72.4921),
+    "hasan abdal": (33.8195, 72.6890),
+    "fateh jang": (33.5649, 72.6430),
+    "pindigheb": (33.2407, 72.2661),
+    "jand": (33.4298, 72.0193),
+    "kamra": (33.8579, 72.4009),
+    "gondal": (33.9000, 72.3500),
+    "shadi khan": (33.7000, 72.2500),
+    "attock khurd": (33.8833, 72.2333),
+    "campbellpur": (33.7667, 72.3667),
+}
 
 
 def _csv_path() -> Path:
@@ -23,7 +37,22 @@ def _csv_path() -> Path:
 
 
 def _jitter(i: int):
-    return (i % 5 - 2) * 0.01, (i % 4 - 1) * 0.01
+    return (i % 5 - 2) * 0.002, (i % 4 - 1) * 0.002
+
+
+def _coords_for_zones(service_zones: str | None, i: int) -> tuple[float, float]:
+    zones = [z.strip().lower() for z in (service_zones or "").replace(";", ",").split(",") if z.strip()]
+    for z in zones:
+        if z in ZONE_COORDS:
+            lat, lng = ZONE_COORDS[z]
+            dlat, dlng = _jitter(i)
+            return lat + dlat, lng + dlng
+        for key, (lat, lng) in ZONE_COORDS.items():
+            if key in z or z in key:
+                dlat, dlng = _jitter(i)
+                return lat + dlat, lng + dlng
+    dlat, dlng = _jitter(i)
+    return BASE_LAT + dlat, BASE_LNG + dlng
 
 
 def seed() -> None:
@@ -39,12 +68,13 @@ def seed() -> None:
             ext = row.get("plumber_id")
             if db.query(Provider).filter(Provider.external_id == ext).first():
                 continue
-            dlat, dlng = _jitter(i)
             availability = row.get("current_status", "available").strip().lower()
             try:
                 status = ProviderAvailability(availability)
             except ValueError:
                 status = ProviderAvailability.AVAILABLE
+            service_zones = row.get("service_zones")
+            lat, lng = _coords_for_zones(service_zones, i)
             db.add(
                 Provider(
                     external_id=ext,
@@ -53,9 +83,10 @@ def seed() -> None:
                     service_type="Plumbing",
                     skills="Pipe Repair, Leak Fix, Drain Cleaning",
                     experience_years=int(row.get("years_experience") or 0),
-                    latitude=BASE_LAT + dlat,
-                    longitude=BASE_LNG + dlng,
-                    service_area=row.get("service_zones"),
+                    latitude=lat,
+                    longitude=lng,
+                    service_area=service_zones,
+                    service_zones=service_zones,
                     hourly_rate=600.0,
                     availability_status=status,
                     rating_average=float(row.get("avg_rating") or 0),

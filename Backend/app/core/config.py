@@ -67,7 +67,20 @@ class Settings(BaseSettings):
     # ML — points at the trained bundle from Phase 1
     model_bundle_path: Path = MODEL_DIR / "model_bundle.pkl"
     model_preprocess_path: Path = MODEL_DIR / "preprocess.py"
+    priority_model_path: Path = MODEL_DIR / "final_model.joblib"
     model_version: str = "logreg-tfidf-v1"
+    priority_model: str = "svm"  # "svm" uses final_model.joblib, "bundle" uses legacy clf_pri
+
+    # Matching
+    radius_km: float = 15.0
+
+    # SLA thresholds (hours) for overdue complaint detection
+    sla_high_hours: int = 2
+    sla_medium_hours: int = 24
+    sla_low_hours: int = 72
+
+    # Security
+    rate_limit_enabled: bool = True
 
     # CORS (comma-separated origins in .env)
     cors_origins: str = (

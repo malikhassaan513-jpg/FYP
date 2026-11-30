@@ -34,6 +34,8 @@ from app.models.booking import Booking, BookingStatus  # noqa: E402
 from app.models.otp_verification import OTPChannel, OTPVerification  # noqa: E402
 from app.models.rating import Rating, RatingFrom  # noqa: E402
 from app.models.notification import Notification, NotificationType  # noqa: E402
+from app.models.complaint_reference_counter import ComplaintReferenceCounter  # noqa: E402
+from app.models.refresh_token import RefreshToken  # noqa: E402
 
 __all__ = [
     "enum_column",
@@ -61,4 +63,6 @@ __all__ = [
     "RatingFrom",
     "Notification",
     "NotificationType",
+    "ComplaintReferenceCounter",
+    "RefreshToken",
 ]

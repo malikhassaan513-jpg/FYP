@@ -63,6 +63,9 @@ def _create_token(user_id: int, role: str, token_type: str, lifetime: timedelta)
         "iat": now,
         "exp": now + lifetime,
     }
+    if token_type == "refresh":
+        # Ensure two refresh tokens issued in the same second are distinct.
+        payload["jti"] = secrets.token_urlsafe(16)
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 

@@ -42,6 +42,7 @@ class Provider(Base):
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     service_area: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    service_zones: Mapped[str | None] = mapped_column(String(500), nullable=True)
     hourly_rate: Mapped[float] = mapped_column(Float, default=500.0, nullable=False)
     availability_status: Mapped[ProviderAvailability] = mapped_column(
         enum_column(ProviderAvailability, length=20), nullable=False, default=ProviderAvailability.AVAILABLE

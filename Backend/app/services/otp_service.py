@@ -368,8 +368,12 @@ def verify(db: Session, user, booking_id: int, code: str) -> Booking:
     )
 
     # Provider is free again and this job counts as completed (spec §9).
+    became_available = provider.availability_status != ProviderAvailability.AVAILABLE
     provider.availability_status = ProviderAvailability.AVAILABLE
     provider.completed_jobs += 1
+    if became_available:
+        from app.services.matching_service import requeue_waiting_for_service
+        requeue_waiting_for_service(db, provider.service_type)
 
     notification_service.create(
         db,

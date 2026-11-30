@@ -22,7 +22,14 @@ def get_provider_for_user(db: Session, user: User) -> Provider:
 
 def set_availability(db: Session, user: User, availability: ProviderAvailability) -> Provider:
     provider = get_provider_for_user(db, user)
+    became_available = (
+        provider.availability_status != ProviderAvailability.AVAILABLE
+        and availability == ProviderAvailability.AVAILABLE
+    )
     provider.availability_status = availability
+    if became_available:
+        from app.services.matching_service import requeue_waiting_for_service
+        requeue_waiting_for_service(db, provider.service_type)
     db.commit()
     db.refresh(provider)
     return provider

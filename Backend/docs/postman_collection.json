@@ -292,7 +292,7 @@
           }
         },
         {
-          "name": "Logout",
+          "name": "Logout (revoke refresh token)",
           "request": {
             "method": "POST",
             "header": [
@@ -302,9 +302,10 @@
               }
             ],
             "url": "{{baseUrl}}/auth/logout",
+            "description": "Stores only a hash of the refresh token and marks it revoked. Reusing this token at /auth/refresh then returns 401.",
             "body": {
               "mode": "raw",
-              "raw": "{}",
+              "raw": "{\n  \"refresh_token\": \"{{refreshToken}}\"\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1071,6 +1072,20 @@
               }
             ],
             "url": "{{baseUrl}}/admin/complaints?limit=20"
+          }
+        },
+        {
+          "name": "Overdue High-priority complaints",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "Authorization",
+                "value": "Bearer {{adminToken}}"
+              }
+            ],
+            "url": "{{baseUrl}}/admin/complaints?priority=High&overdue=true&limit=20",
+            "description": "SLA thresholds: High 2h, Medium 24h, Low 72h. Each item includes an `overdue` flag."
           }
         },
         {

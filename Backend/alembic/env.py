@@ -38,6 +38,13 @@ def render_item(type_, obj, autogen_context):
     return False
 
 
+def include_object(obj, name, type_, reflected, compare_to):
+    # Partial unique index is dialect-specific; managed explicitly in migration/model.
+    if type_ == "index" and name == "uq_active_complaint_per_customer":
+        return False
+    return True
+
+
 def run_migrations_offline() -> None:
     context.configure(
         url=settings.database_url,
@@ -45,6 +52,7 @@ def run_migrations_offline() -> None:
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
         render_item=render_item,
+        include_object=include_object,
         compare_type=True,
         render_as_batch=settings.database_url.startswith("sqlite"),
     )
@@ -64,6 +72,7 @@ def run_migrations_online() -> None:
             connection=connection,
             target_metadata=target_metadata,
             render_item=render_item,
+            include_object=include_object,
             compare_type=True,
             render_as_batch=connection.dialect.name == "sqlite",
         )

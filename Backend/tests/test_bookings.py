@@ -86,6 +86,37 @@ def test_full_booking_lifecycle(client, fake_ml):
     assert me["availability_status"] == "available"
     assert me["completed_jobs"] == 11
 
+    # Customer rates -> RATING_PENDING.
+    rated = client.post(
+        "/api/v1/ratings",
+        json={"booking_id": booking_id, "rating": 5, "comment": "بہت اچھا کام"},
+        headers=auth_headers(customer),
+    )
+    assert rated.status_code == 201, rated.text
+    assert _complaint(client, customer, complaint_id)["status"] == "RATING_PENDING"
+
+    # Provider rates -> COMPLETED (lock released).
+    rated_back = client.post(
+        "/api/v1/ratings",
+        json={"booking_id": booking_id, "rating": 4},
+        headers=auth_headers(provider["access_token"]),
+    )
+    assert rated_back.status_code == 201, rated_back.text
+    assert _complaint(client, customer, complaint_id)["status"] == "COMPLETED"
+    assert _booking(client, customer, booking_id)["booking_status"] == "COMPLETED"
+
+    active = client.get("/api/v1/bookings/active", headers=auth_headers(customer))
+    assert active.status_code == 200
+    assert active.json()["has_active_booking"] is False
+
+    summary = client.get(
+        f"/api/v1/ratings/provider/{provider_id}", headers=auth_headers(customer)
+    )
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["rating_count"] == 1
+    assert summary.json()["rating_average"] == 5.0
+
+
 def test_reject_requeues_complaint_and_frees_provider(client, fake_ml):
     customer = register_and_login(client, "reject-customer@example.com")["access_token"]
     provider, provider_id = make_provider(client, "reject-provider@example.com")

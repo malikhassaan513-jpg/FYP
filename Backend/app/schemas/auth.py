@@ -80,7 +80,6 @@ class LoginRequest(BaseModel):
         raise ValueError("Provide identifier, email, phone, or username")
 
 
-
 class RefreshRequest(BaseModel):
     refresh_token: str
 

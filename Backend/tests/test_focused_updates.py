@@ -80,8 +80,12 @@ def test_higher_priority_booking_preempts_low_priority(client, fake_ml):
     high_token, high_complaint_id = _new_complaint(client, "preempt-high@example.com", "High")
     # The busy provider disappears from the refreshed list, but the customer can
     # still submit the explicit provider id; priority preemption decides the winner.
-    high_rank = _rank(client, high_token, high_complaint_id)
-    assert all(p["provider_id"] != provider_id for p in high_rank["providers"])
+    high_resp = client.get(
+        f"/api/v1/providers/ranked?complaint_id={high_complaint_id}",
+        headers=auth_headers(high_token),
+    )
+    assert high_resp.status_code == 404, high_resp.text
+    assert "No provider available" in high_resp.json()["detail"]
     high_booking = _book(client, high_token, high_complaint_id, provider_id)
     assert high_booking.status_code == 201, high_booking.text
 
@@ -106,7 +110,11 @@ def test_equal_or_lower_priority_gets_refreshed_provider_list(client, fake_ml):
     assert _book(client, high_token, high_complaint_id, provider_id).status_code == 201
 
     medium_token, medium_complaint_id = _new_complaint(client, "conflict-medium@example.com", "Medium")
-    _rank(client, medium_token, medium_complaint_id)
+    medium_resp = client.get(
+        f"/api/v1/providers/ranked?complaint_id={medium_complaint_id}",
+        headers=auth_headers(medium_token),
+    )
+    assert medium_resp.status_code == 404, medium_resp.text
     conflict = _book(client, medium_token, medium_complaint_id, provider_id)
     assert conflict.status_code == 409
     detail = conflict.json()["detail"]
@@ -154,6 +162,13 @@ def test_provider_history_sorts_by_priority_then_time(client, fake_ml):
 
 
 def test_matching_hard_filters_zone_and_radius(client, fake_ml):
+    db = SessionLocal()
+    try:
+        db.query(Provider).delete()
+        db.commit()
+    finally:
+        db.close()
+
     _provider_token, provider_id = make_provider(client, "zone-provider@example.com")
     token, complaint_id = _new_complaint(client, "zone-customer@example.com", "Medium")
 
@@ -168,8 +183,11 @@ def test_matching_hard_filters_zone_and_radius(client, fake_ml):
     finally:
         db.close()
 
-    excluded = _rank(client, token, complaint_id)
-    assert all(p["provider_id"] != provider_id for p in excluded["providers"])
+    excluded_resp = client.get(
+        f"/api/v1/providers/ranked?complaint_id={complaint_id}", headers=auth_headers(token)
+    )
+    assert excluded_resp.status_code == 404, excluded_resp.text
+    assert "No provider available" in excluded_resp.json()["detail"]
 
     db = SessionLocal()
     try:

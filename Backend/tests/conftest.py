@@ -11,6 +11,7 @@ os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from sqlalchemy import delete  # noqa: E402
 
 from app.core.database import Base, SessionLocal, engine  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
@@ -37,6 +38,13 @@ def _schema():
 def client():
     with TestClient(app) as c:
         yield c
+        db = SessionLocal()
+        try:
+            for table in Base.metadata.sorted_tables:
+                db.execute(delete(table))
+            db.commit()
+        finally:
+            db.close()
 
 
 class FakeML:

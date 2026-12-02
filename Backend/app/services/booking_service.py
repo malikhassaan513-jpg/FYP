@@ -222,6 +222,11 @@ def get_providers_for_complaint(db: Session, customer: Customer, complaint_id: i
         _record_status(db, complaint, "Ranked providers returned to customer")
 
     db.commit()
+    if not ranked:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No provider available within the selected area/radius",
+        )
     return complaint, request, ranked, service_type
 
 
